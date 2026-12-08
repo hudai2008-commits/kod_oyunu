@@ -1,0 +1,1704 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>RoboKod - Eğitici Blok Kodlama Oyunu</title>
+    <style>
+        /* Temel sıfırlama ve tam ekran Canvas yerleşimi */
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+            touch-action: none; /* Mobil kaydırmayı ve yakınlaştırmayı engelle */
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #1e293b;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+/**
+ * ============================================================================
+ * ROBOKOD: ÇOCUKLAR İÇİN BLOK TABANLI KODLAMA OYUNU
+ * Mimari:
+ * 1. VERİ VE SEVİYELER (Levels & Constants)
+ * 2. SES SENTEZLEYİCİ (Web Audio API ile harici dosyasız ses efektleri)
+ * 3. BLOK SİSTEMİ VE AST YAPISI (Bloklar, İç İçe Geçme, Sürükle-Bırak)
+ * 4. YORUMLAYICI / INTERPRETER (Adım adım yürütme, Döngü ve Koşul çözümü)
+ * 5. ÇİZİM MOTORU (Canvas 2D UI, Harita, Robot Animasyonları, Modallar)
+ * 6. OYUN DÖNGÜSÜ VE GİRDİ YÖNETİMİ (Pointer Events & Responsive Ölçekleme)
+ * ============================================================================
+ */
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// ============================================================================
+// 1. VERİ VE SEVİYELER
+// ============================================================================
+
+// Blok Türleri ve Renk Paleti (Scratch/Blockly esinlenmeli)
+const BLOCK_DEFS = {
+    MOVE:    { type: 'MOVE',    label: 'İleri git',          color: '#3b82f6', border: '#1d4ed8', category: 'action', isContainer: false },
+    LEFT:    { type: 'LEFT',    label: 'Sola dön',           color: '#3b82f6', border: '#1d4ed8', category: 'action', isContainer: false },
+    RIGHT:   { type: 'RIGHT',   label: 'Sağa dön',           color: '#3b82f6', border: '#1d4ed8', category: 'action', isContainer: false },
+    COLLECT: { type: 'COLLECT', label: 'Yıldızı topla',      color: '#10b981', border: '#047857', category: 'action', isContainer: false },
+    REPEAT:  { type: 'REPEAT',  label: 'kez tekrarla',       color: '#f59e0b', border: '#b45309', category: 'control', isContainer: true, defaultCount: 3 },
+    IF_WALL: { type: 'IF_WALL', label: 'Eğer önümde duvar varsa', color: '#8b5cf6', border: '#5b21b6', category: 'logic', isContainer: true, hasElse: true }
+};
+
+// Yönler: 0: Sağ (Doğu), 1: Aşağı (Güney), 2: Sol (Batı), 3: Yukarı (Kuzey)
+const DIRS = [
+    { dx: 1, dy: 0 },
+    { dx: 0, dy: 1 },
+    { dx: -1, dy: 0 },
+    { dx: 0, dy: -1 }
+];
+
+// Harita Hücre Tipleri:
+// 0: Boş zemin, 1: Duvar/Kaya, 2: Su (Geçilemez), 3: Yıldız (Toplanabilir)
+const LEVELS = [
+    // --- BÖLÜM 1: SIRALAMA (SEQUENCE) ---
+    {
+        id: 1,
+        title: "İlk Adımlar",
+        concept: "Sıralama (Sequence)",
+        lesson: "Bilgisayarlar komutları yukarıdan aşağıya doğru sırayla okur. Robotu bayrağa ulaştırmak için blokları alt alta birleştir!",
+        lessonAnim: "sequence",
+        maxBlocks: 4,
+        idealBlocks: 3,
+        availableBlocks: ['MOVE'],
+        hints: [
+            "Robot sağa doğru bakıyor. Bayrağa ulaşmak için kaç kare ilerlemesi gerekiyor?",
+            "Sol taraftaki 'İleri git' bloğundan 3 tanesini sürükleyip 'Program Başladığında' bloğunun altına yapıştır."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0, 1],
+            [1, 0, 0, 0, 0, 1],
+            [1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 1, dir: 0 },
+        goal: { x: 4, y: 1 }
+    },
+    {
+        id: 2,
+        title: "Köşeyi Dön",
+        concept: "Yön Değiştirme",
+        lesson: "Robot sadece baktığı yöne doğru ilerleyebilir. Yönünü değiştirmek için 'Sağa dön' veya 'Sola dön' bloklarını kullanmalısın.",
+        lessonAnim: "turn",
+        maxBlocks: 6,
+        idealBlocks: 5,
+        availableBlocks: ['MOVE', 'LEFT', 'RIGHT'],
+        hints: [
+            "Önce 2 adım ileri git, sonra robotun yönünü aşağıya (sağına) çevir.",
+            "Sırasıyla: İleri git, İleri git, Sağa dön, İleri git, İleri git bloklarını kullan."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 1],
+            [1, 2, 2, 0, 1],
+            [1, 2, 2, 0, 1],
+            [1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 1, dir: 0 },
+        goal: { x: 3, y: 3 }
+    },
+    {
+        id: 3,
+        title: "Yıldız Avcısı",
+        concept: "Eylem Blokları",
+        lesson: "Yoldaki parlak yıldızları toplamak puanını artırır! Yıldızın tam üzerine geldiğinde 'Yıldızı topla' bloğunu çalıştırmalısın.",
+        lessonAnim: "collect",
+        maxBlocks: 8,
+        idealBlocks: 7,
+        availableBlocks: ['MOVE', 'LEFT', 'RIGHT', 'COLLECT'],
+        hints: [
+            "Yıldızın üzerinden geçmek yetmez, tam üstündeyken 'Yıldızı topla' bloğunu kullanmalısın.",
+            "2 ileri git -> Yıldızı topla -> Sola dön -> 2 ileri git yolunu izle."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0, 1],
+            [1, 0, 2, 0, 2, 1],
+            [1, 0, 0, 3, 0, 1],
+            [1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 3, dir: 0 },
+        goal: { x: 3, y: 1 }
+    },
+
+    // --- BÖLÜM 2: DÖNGÜLER (LOOPS) ---
+    {
+        id: 4,
+        title: "Tekrarın Gücü",
+        concept: "Döngüler (Loops)",
+        lesson: "Aynı komutu 5 kez alt alta yazmak yerine 'N kez tekrarla' bloğunu kullanabilirsin! İçine koyduğun bloklar seçtiğin sayı kadar tekrar eder.",
+        lessonAnim: "loop",
+        maxBlocks: 3,
+        idealBlocks: 2,
+        availableBlocks: ['MOVE', 'REPEAT'],
+        hints: [
+            "En fazla 3 blok kullanabilirsin! Tekrar bloğunun içindeki sayıyı '+' butonuyla artırabilirsin.",
+            "'Tekrarla' bloğunu ekle, sayısını 5 yap ve içine sadece 1 tane 'İleri git' koy."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0, 0, 0, 1],
+            [1, 1, 1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 1, dir: 0 },
+        goal: { x: 6, y: 1 }
+    },
+    {
+        id: 5,
+        title: "Merdiven Tırmanışı",
+        concept: "Desenleri Fark Etme",
+        lesson: "Kodlamada tekrar eden desenleri bulmak çok önemlidir. Merdiven çıkarken hep aynı hareket dizisini yaparsın!",
+        lessonAnim: "loop",
+        maxBlocks: 6,
+        idealBlocks: 5,
+        availableBlocks: ['MOVE', 'LEFT', 'RIGHT', 'REPEAT'],
+        hints: [
+            "Bir basamak çıkmak için: İleri git, Sola dön, İleri git, Sağa dön yapmalısın.",
+            "Bu 4 hareketlik basamak desenini '3 kez tekrarla' bloğunun içine yerleştir!"
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1],
+            [1, 2, 2, 0, 0, 1],
+            [1, 2, 0, 0, 2, 1],
+            [1, 0, 0, 2, 2, 1],
+            [1, 0, 2, 2, 2, 1],
+            [1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 4, dir: 0 },
+        goal: { x: 4, y: 1 }
+    },
+    {
+        id: 6,
+        title: "Yıldız Koridoru",
+        concept: "Döngü ve Toplama",
+        lesson: "Döngülerin içine birden fazla farklı blok koyabilirsin. Hem ilerleyip hem yıldız toplayan bir döngü kur!",
+        lessonAnim: "collect",
+        maxBlocks: 4,
+        idealBlocks: 3,
+        availableBlocks: ['MOVE', 'COLLECT', 'REPEAT'],
+        hints: [
+            "Her adımda bir kare ilerleyip yıldızı toplaman gerekiyor. Bu işlem 4 kez tekrarlanıyor.",
+            "'4 kez tekrarla' bloğunun içine önce 'İleri git', sonra 'Yıldızı topla' koy."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1, 1],
+            [1, 0, 3, 3, 3, 3, 1],
+            [1, 1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 1, dir: 0 },
+        goal: { x: 5, y: 1 }
+    },
+
+    // --- BÖLÜM 3: KOŞULLAR (CONDITIONALS) ---
+    {
+        id: 7,
+        title: "Akıllı Sensör",
+        concept: "Koşullar (Eğer / Değilse)",
+        lesson: "Robotun önündeki engelleri algılayabilir! 'Eğer önümde duvar varsa' bloğu, robotun tam önündeki karede duvar/su olup olmadığını kontrol eder.",
+        lessonAnim: "condition",
+        maxBlocks: 5,
+        idealBlocks: 4,
+        availableBlocks: ['MOVE', 'RIGHT', 'REPEAT', 'IF_WALL'],
+        hints: [
+            "Döngü içinde robotun önünü kontrol et: Duvar varsa sağa dönsün, değilse ileri gitsin.",
+            "'6 kez tekrarla' içine 'Eğer önümde duvar varsa -> Sağa dön, Değilse -> İleri git' koy."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0, 1],
+            [1, 2, 2, 2, 0, 1],
+            [1, 2, 2, 2, 0, 1],
+            [1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 1, dir: 0 },
+        goal: { x: 4, y: 3 }
+    },
+    {
+        id: 8,
+        title: "Labirent Kaşifi",
+        concept: "Koşullu Karar Verme",
+        lesson: "Uzun bir koridorda ne zaman döneceğini saymak yerine sensörlerini kullan! Önün açıksa ilerle, kapalıysa dön.",
+        lessonAnim: "condition",
+        maxBlocks: 6,
+        idealBlocks: 4,
+        availableBlocks: ['MOVE', 'LEFT', 'RIGHT', 'REPEAT', 'IF_WALL'],
+        hints: [
+            "Tüm dönüşler sağa doğru! Duvara gelince sağa dönersen yolu takip edebilirsin.",
+            "Tekrar sayısını 11 yap. Eğer duvar varsa 'Sağa dön', değilse 'İleri git'."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0, 1],
+            [1, 1, 1, 1, 0, 1],
+            [1, 0, 0, 0, 0, 1],
+            [1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 1, dir: 0 },
+        goal: { x: 1, y: 3 }
+    },
+    {
+        id: 9,
+        title: "Karanlık Tünel",
+        concept: "Sensörlü Yıldız Avı",
+        lesson: "Hem yoldaki yıldızları toplamalı hem de engellere çarpmadan dönmelisin. İki durumu aynı döngüde yönet!",
+        lessonAnim: "condition",
+        maxBlocks: 7,
+        idealBlocks: 5,
+        availableBlocks: ['MOVE', 'LEFT', 'COLLECT', 'REPEAT', 'IF_WALL'],
+        hints: [
+            "Bu haritada dönüşler SOLA doğru. Duvar gördüğünde sola dönmelisin.",
+            "Döngü içinde: Eğer duvar varsa 'Sola dön', değilse 'İleri git' ve 'Yıldızı topla'."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1],
+            [1, 0, 3, 1, 1, 1],
+            [1, 0, 1, 1, 1, 1],
+            [1, 3, 0, 3, 0, 1],
+            [1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 1, dir: 1 }, // Aşağı bakıyor
+        goal: { x: 4, y: 3 }
+    },
+
+    // --- BÖLÜM 4: BÜYÜK FİNAL ---
+    {
+        id: 10,
+        title: "Usta Kodlayıcı",
+        concept: "Büyük Final Bulmacası",
+        lesson: "Öğrendiğin her şeyi birleştirme zamanı! Döngüler, koşullar ve yıldız toplama ile bu zorlu adayı geçebilir misin?",
+        lessonAnim: "master",
+        maxBlocks: 8,
+        idealBlocks: 6,
+        availableBlocks: ['MOVE', 'LEFT', 'RIGHT', 'COLLECT', 'REPEAT', 'IF_WALL'],
+        hints: [
+            "Spiral şeklindeki bu yolda robot hep SAĞA dönerek merkeze ulaşıyor.",
+            "12 kez tekrarla: Eğer önümde duvar varsa 'Sağa dön', değilse 'İleri git' ve 'Yıldızı topla'."
+        ],
+        grid: [
+            [1, 1, 1, 1, 1, 1, 1],
+            [1, 0, 3, 0, 3, 0, 1],
+            [1, 2, 2, 2, 2, 3, 1],
+            [1, 2, 0, 0, 2, 0, 1],
+            [1, 2, 2, 3, 2, 3, 1],
+            [1, 2, 2, 0, 3, 0, 1],
+            [1, 1, 1, 1, 1, 1, 1]
+        ],
+        start: { x: 1, y: 1, dir: 0 },
+        goal: { x: 2, y: 3 }
+    }
+];
+
+// ============================================================================
+// 2. SES SENTEZLEYİCİ (Web Audio API)
+// ============================================================================
+const AudioFX = {
+    ctx: null,
+    muted: false,
+    init() {
+        if (!this.ctx) {
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            if (AudioContext) this.ctx = new AudioContext();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+            this.ctx.resume();
+        }
+    },
+    playTone(freq, type, duration, vol = 0.15) {
+        if (this.muted) return;
+        this.init();
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+        gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + duration);
+    },
+    snap() { this.playTone(440, 'sine', 0.08, 0.2); setTimeout(() => this.playTone(660, 'sine', 0.08, 0.15), 40); },
+    delete() { this.playTone(300, 'triangle', 0.12, 0.2); },
+    step() { this.playTone(330, 'sine', 0.06, 0.1); },
+    star() { this.playTone(587.33, 'sine', 0.1, 0.2); setTimeout(() => this.playTone(880, 'sine', 0.2, 0.2), 80); },
+    error() { this.playTone(180, 'sawtooth', 0.25, 0.2); setTimeout(() => this.playTone(140, 'sawtooth', 0.3, 0.2), 120); },
+    win() {
+        const notes = [523.25, 659.25, 783.99, 1046.50];
+        notes.forEach((n, i) => setTimeout(() => this.playTone(n, 'triangle', 0.25, 0.2), i * 100));
+    }
+};
+
+// ============================================================================
+// 3. BLOK SİSTEMİ VE OYUN DURUMU (STATE)
+// ============================================================================
+let nextBlockId = 1;
+
+function createBlock(type) {
+    const def = BLOCK_DEFS[type];
+    return {
+        id: nextBlockId++,
+        type: type,
+        count: def.defaultCount || 2,
+        children: [],      // Döngü içi veya IF bloğu içi
+        elseChildren: [],  // IF_WALL bloğunun "Değilse" kısmı
+        // Çizim sırasında hesaplanan vuruş kutuları (hitboxes)
+        bounds: { x: 0, y: 0, w: 0, h: 0 },
+        minusBtn: null,
+        plusBtn: null
+    };
+}
+
+const State = {
+    currentLevelIdx: 0,
+    unlockedLevels: 1,
+    levelStars: {}, // { levelId: 1..3 }
+
+    // Program Ağacı (Kök blok listesi)
+    program: [],
+
+    // Sürükle-Bırak Durumu
+    draggingBlock: null,
+    dragOffset: { x: 0, y: 0 },
+    dragPos: { x: 0, y: 0 },
+    snapTarget: null, // { list: Array, index: number, x: number, y: number, w: number }
+
+    // Harita ve Robot Durumu
+    grid: [],
+    starsRemaining: 0,
+    totalStars: 0,
+    robot: {
+        x: 1, y: 1, dir: 0,
+        renderX: 1, renderY: 1, renderAngle: 0,
+        scale: 1, bumpX: 0, bumpY: 0
+    },
+
+    // Yorumlayıcı (Interpreter) Durumu
+    execState: 'IDLE', // 'IDLE', 'RUNNING', 'STEPPING', 'PAUSED', 'SUCCESS', 'ERROR'
+    execQueue: [],     // Düzleştirilmiş veya yığın tabanlı adım planı
+    execStack: [],     // Çalışma yığını (stack frames)
+    activeBlockId: null,
+    stepTimer: 0,
+    speedMultiplier: 1, // 1x, 2x, 3x
+    feedbackMsg: "",
+    feedbackType: "info", // "info", "error", "success"
+
+    // Öğretici Modallar ve İpuçları
+    showLessonModal: true,
+    showVictoryModal: false,
+    victoryStars: 0,
+    hintStage: 0, // 0: yok, 1: genel ipucu, 2: detaylı ipucu
+    animTime: 0,
+
+    // UI Etkileşimli Butonlar Listesi (Her karede güncellenir)
+    buttons: [],
+    paletteItems: []
+};
+
+// Seviye Yükleme
+function loadLevel(idx) {
+    State.currentLevelIdx = idx;
+    const lvl = LEVELS[idx];
+    State.program = [];
+    State.hintStage = 0;
+    State.showLessonModal = true;
+    State.showVictoryModal = false;
+    State.feedbackMsg = "Soldaki blokları orta alana sürükleyerek kodunu oluştur!";
+    State.feedbackType = "info";
+    resetSimulation();
+}
+
+// Simülasyonu ve Haritayı Başlangıç Haline Döndürme
+function resetSimulation() {
+    const lvl = LEVELS[State.currentLevelIdx];
+    State.execState = 'IDLE';
+    State.execStack = [];
+    State.activeBlockId = null;
+    State.stepTimer = 0;
+
+    // Haritayı derin kopyala
+    State.grid = lvl.grid.map(row => [...row]);
+    let starCount = 0;
+    for (let r = 0; r < State.grid.length; r++) {
+        for (let c = 0; c < State.grid[r].length; c++) {
+            if (State.grid[r][c] === 3) starCount++;
+        }
+    }
+    State.totalStars = starCount;
+    State.starsRemaining = starCount;
+
+    // Robotu sıfırla
+    State.robot.x = lvl.start.x;
+    State.robot.y = lvl.start.y;
+    State.robot.dir = lvl.start.dir;
+    State.robot.renderX = lvl.start.x;
+    State.robot.renderY = lvl.start.y;
+    State.robot.renderAngle = lvl.start.dir * (Math.PI / 2);
+    State.robot.bumpX = 0;
+    State.robot.bumpY = 0;
+}
+
+// Programdaki toplam blok sayısını hesapla
+function countTotalBlocks(blockList) {
+    let count = 0;
+    for (const b of blockList) {
+        count += 1;
+        if (b.children) count += countTotalBlocks(b.children);
+        if (b.elseChildren) count += countTotalBlocks(b.elseChildren);
+    }
+    return count;
+}
+
+// ============================================================================
+// 4. YORUMLAYICI / INTERPRETER (ADIM ADIM KOD YÜRÜTME)
+// ============================================================================
+
+function startExecution(singleStep = false) {
+    if (State.execState === 'IDLE' || State.execState === 'ERROR' || State.execState === 'SUCCESS') {
+        resetSimulation();
+        if (State.program.length === 0) {
+            State.feedbackMsg = "Program alanı boş! Önce en az bir blok eklemelisin.";
+            State.feedbackType = "error";
+            AudioFX.error();
+            return;
+        }
+        // Kök çerçeveyi yığına ekle
+        State.execStack = [{ list: State.program, index: 0, iterationsLeft: 1 }];
+    }
+    State.execState = singleStep ? 'STEPPING' : 'RUNNING';
+    State.feedbackMsg = "Robot kodunu çalıştırıyor...";
+    State.feedbackType = "info";
+    if (singleStep) {
+        executeNextInstruction();
+    }
+}
+
+function executeNextInstruction() {
+    if (State.execStack.length === 0) {
+        finishProgramCheck();
+        return;
+    }
+
+    const frame = State.execStack[State.execStack.length - 1];
+
+    // Mevcut liste bittiyse
+    if (frame.index >= frame.list.length) {
+        frame.iterationsLeft--;
+        if (frame.iterationsLeft > 0) {
+            frame.index = 0; // Döngü başa sarar
+            executeNextInstruction();
+        } else {
+            State.execStack.pop(); // Üst bloğa dön
+            executeNextInstruction();
+        }
+        return;
+    }
+
+    const block = frame.list[frame.index];
+    frame.index++;
+    State.activeBlockId = block.id;
+
+    // Blok türüne göre işlem yap
+    if (block.type === 'REPEAT') {
+        if (block.children.length > 0 && block.count > 0) {
+            State.execStack.push({
+                list: block.children,
+                index: 0,
+                iterationsLeft: block.count
+            });
+        }
+        AudioFX.step();
+        // Kontrol blokları anında alt bloğa geçer
+        executeNextInstruction();
+        return;
+    }
+
+    if (block.type === 'IF_WALL') {
+        const isWallAhead = checkWallAhead();
+        const branch = isWallAhead ? block.children : block.elseChildren;
+        if (branch && branch.length > 0) {
+            State.execStack.push({
+                list: branch,
+                index: 0,
+                iterationsLeft: 1
+            });
+        }
+        AudioFX.step();
+        executeNextInstruction();
+        return;
+    }
+
+    // Eylem blokları (Robot hareketleri)
+    performRobotAction(block);
+}
+
+function checkWallAhead() {
+    const dir = DIRS[State.robot.dir];
+    const nx = State.robot.x + dir.dx;
+    const ny = State.robot.y + dir.dy;
+    if (ny < 0 || ny >= State.grid.length || nx < 0 || nx >= State.grid[0].length) {
+        return true;
+    }
+    const cell = State.grid[ny][nx];
+    return cell === 1 || cell === 2; // Duvar veya su
+}
+
+function performRobotAction(block) {
+    const lvl = LEVELS[State.currentLevelIdx];
+
+    if (block.type === 'MOVE') {
+        const dir = DIRS[State.robot.dir];
+        const nx = State.robot.x + dir.dx;
+        const ny = State.robot.y + dir.dy;
+
+        // Sınır veya engel kontrolü
+        if (ny < 0 || ny >= State.grid.length || nx < 0 || nx >= State.grid[0].length) {
+            triggerError("Dikkat! Robot haritanın dışına çıkmaya çalıştı. Adım sayısını kontrol et!");
+            State.robot.bumpX = dir.dx * 0.3;
+            State.robot.bumpY = dir.dy * 0.3;
+            return;
+        }
+        const cell = State.grid[ny][nx];
+        if (cell === 1) {
+            triggerError("Eyvah, robot duvara çarptı! Dönüş yönünü veya adım sayısını gözden geçir.");
+            State.robot.bumpX = dir.dx * 0.3;
+            State.robot.bumpY = dir.dy * 0.3;
+            return;
+        }
+        if (cell === 2) {
+            triggerError("Splash! Robot suya giremez. Suyun etrafından dolaşmalısın.");
+            State.robot.bumpX = dir.dx * 0.3;
+            State.robot.bumpY = dir.dy * 0.3;
+            return;
+        }
+
+        State.robot.x = nx;
+        State.robot.y = ny;
+        AudioFX.step();
+    }
+    else if (block.type === 'LEFT') {
+        State.robot.dir = (State.robot.dir + 3) % 4;
+        AudioFX.step();
+    }
+    else if (block.type === 'RIGHT') {
+        State.robot.dir = (State.robot.dir + 1) % 4;
+        AudioFX.step();
+    }
+    else if (block.type === 'COLLECT') {
+        if (State.grid[State.robot.y][State.robot.x] === 3) {
+            State.grid[State.robot.y][State.robot.x] = 0;
+            State.starsRemaining--;
+            State.robot.scale = 1.3;
+            AudioFX.star();
+            State.feedbackMsg = "Harika! Bir yıldız topladın!";
+            State.feedbackType = "success";
+        } else {
+            AudioFX.step();
+            State.feedbackMsg = "Burada toplanacak yıldız yok ama robot aramaya devam ediyor...";
+            State.feedbackType = "info";
+        }
+    }
+
+    // Hedefe erken ulaştıysa ve programda başka komut kalmadıysa veya tam hedefteyse kontrol et
+    if (State.execStack.length === 0) {
+        finishProgramCheck();
+    }
+}
+
+function finishProgramCheck() {
+    const lvl = LEVELS[State.currentLevelIdx];
+    State.activeBlockId = null;
+
+    if (State.robot.x === lvl.goal.x && State.robot.y === lvl.goal.y) {
+        // Başarılı! Yıldız hesapla
+        let stars = 1; // Hedefe ulaşmak 1 yıldız
+        if (State.starsRemaining === 0) stars = 2; // Tüm yıldızları toplamak 2 yıldız
+        const usedBlocks = countTotalBlocks(State.program);
+        if (State.starsRemaining === 0 && usedBlocks <= lvl.idealBlocks) {
+            stars = 3; // En az/ideal blokla çözmek 3 yıldız
+        }
+
+        State.execState = 'SUCCESS';
+        State.victoryStars = stars;
+        State.levelStars[lvl.id] = Math.max(State.levelStars[lvl.id] || 0, stars);
+        if (State.currentLevelIdx + 1 < LEVELS.length) {
+            State.unlockedLevels = Math.max(State.unlockedLevels, State.currentLevelIdx + 2);
+        }
+        State.showVictoryModal = true;
+        AudioFX.win();
+    } else {
+        triggerError("Program bitti ama robot henüz bayrağa ulaşamadı! Birkaç adım daha eklemeyi dene.");
+    }
+}
+
+function triggerError(msg) {
+    State.execState = 'ERROR';
+    State.feedbackMsg = msg;
+    State.feedbackType = "error";
+    AudioFX.error();
+}
+
+// ============================================================================
+// 5. ÇİZİM MOTORU VE ARAYÜZ YERLEŞİMİ (CANVAS 2D)
+// ============================================================================
+
+// Yuvarlatılmış dikdörtgen yardımcı fonksiyonu
+function drawRoundRect(x, y, w, h, r, fill, stroke, lineWidth = 2) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    if (fill) {
+        ctx.fillStyle = fill;
+        ctx.fill();
+    }
+    if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = lineWidth;
+        ctx.stroke();
+    }
+}
+
+// Scratch benzeri yapboz çıkıntılı blok çizimi
+function drawPuzzleBlock(x, y, w, h, color, borderColor, isHighlighted = false) {
+    const r = 8;
+    const notchX = 18;
+    const notchW = 16;
+    const notchH = 4;
+
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    // Üst girinti
+    ctx.lineTo(x + notchX, y);
+    ctx.lineTo(x + notchX + 3, y + notchH);
+    ctx.lineTo(x + notchX + notchW - 3, y + notchH);
+    ctx.lineTo(x + notchX + notchW, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    // Alt çıkıntı
+    ctx.lineTo(x + notchX + notchW, y + h);
+    ctx.lineTo(x + notchX + notchW - 3, y + h + notchH);
+    ctx.lineTo(x + notchX + 3, y + h + notchH);
+    ctx.lineTo(x + notchX, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+
+    ctx.fillStyle = color;
+    ctx.fill();
+
+    if (isHighlighted) {
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+    } else {
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
+}
+
+// C-Şekilli (Kontrol / Koşul) Blok Çizimi
+function drawCBlock(x, y, w, headerH, innerH, footerH, color, borderColor, isHighlighted = false) {
+    const r = 8;
+    const armW = 16;
+    const notchX = 18;
+    const notchW = 16;
+    const notchH = 4;
+    const totalH = headerH + innerH + footerH;
+
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    // Üst girinti
+    ctx.lineTo(x + notchX, y);
+    ctx.lineTo(x + notchX + 3, y + notchH);
+    ctx.lineTo(x + notchX + notchW - 3, y + notchH);
+    ctx.lineTo(x + notchX + notchW, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + headerH - r);
+    ctx.arcTo(x + w, y + headerH, x + w - r, y + headerH, r);
+
+    // İç üst girinti
+    ctx.lineTo(x + armW + notchX + notchW, y + headerH);
+    ctx.lineTo(x + armW + notchX + notchW - 3, y + headerH + notchH);
+    ctx.lineTo(x + armW + notchX + 3, y + headerH + notchH);
+    ctx.lineTo(x + armW + notchX, y + headerH);
+    ctx.lineTo(x + armW + 4, y + headerH);
+    ctx.arcTo(x + armW, y + headerH, x + armW, y + headerH + 4, 4);
+
+    // İç dikey kol
+    ctx.lineTo(x + armW, y + headerH + innerH - 4);
+    ctx.arcTo(x + armW, y + headerH + innerH, x + armW + 4, y + headerH + innerH, 4);
+
+    // Alt kol
+    ctx.lineTo(x + w - r, y + headerH + innerH);
+    ctx.arcTo(x + w, y + headerH + innerH, x + w, y + headerH + innerH + r, r);
+    ctx.lineTo(x + w, y + totalH - r);
+    ctx.arcTo(x + w, y + totalH, x + w - r, y + totalH, r);
+
+    // En alt çıkıntı
+    ctx.lineTo(x + notchX + notchW, y + totalH);
+    ctx.lineTo(x + notchX + notchW - 3, y + totalH + notchH);
+    ctx.lineTo(x + notchX + 3, y + totalH + notchH);
+    ctx.lineTo(x + notchX, y + totalH);
+    ctx.lineTo(x + r, y + totalH);
+    ctx.arcTo(x, y + totalH, x, y + totalH - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+
+    ctx.fillStyle = color;
+    ctx.fill();
+
+    if (isHighlighted) {
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+    } else {
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
+}
+
+// Rekürsif Blok Yüksekliği Hesaplama
+function measureBlockHeight(block) {
+    const baseH = 38;
+    if (block.type === 'REPEAT') {
+        const innerH = Math.max(32, measureListHeight(block.children));
+        return baseH + innerH + 14;
+    }
+    if (block.type === 'IF_WALL') {
+        const ifH = Math.max(32, measureListHeight(block.children));
+        const elseH = Math.max(32, measureListHeight(block.elseChildren));
+        return baseH + ifH + 26 + elseH + 14;
+    }
+    return baseH;
+}
+
+function measureListHeight(list) {
+    if (!list || list.length === 0) return 0;
+    let total = 0;
+    for (const b of list) {
+        total += measureBlockHeight(b) + 2;
+    }
+    return total + 6;
+}
+
+// Rekürsif Blok Listesi Çizimi ve Snap Hedeflerini Toplama
+const snapZones = [];
+
+function drawBlockList(list, startX, startY, width, isDraggingGhost = false) {
+    let curY = startY;
+
+    if (!isDraggingGhost) {
+        snapZones.push({ list: list, index: 0, x: startX, y: curY - 10, w: width, h: 24 });
+    }
+
+    for (let i = 0; i < list.length; i++) {
+        const block = list[i];
+        const def = BLOCK_DEFS[block.type];
+        const isHigh = (State.activeBlockId === block.id);
+        const bH = measureBlockHeight(block);
+
+        block.bounds = { x: startX, y: curY, w: width, h: bH };
+        block.minusBtn = null;
+        block.plusBtn = null;
+
+        if (block.type === 'REPEAT') {
+            const headerH = 38;
+            const innerH = Math.max(32, measureListHeight(block.children));
+            drawCBlock(startX, curY, width, headerH, innerH, 14, def.color, def.border, isHigh);
+
+            // Başlık metni ve +/- sayaç butonları
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 13px sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+
+            // [-] butonu
+            const btnY = curY + 8;
+            const minusX = startX + 10;
+            drawRoundRect(minusX, btnY, 22, 22, 5, '#b45309', '#ffffff', 1);
+            ctx.fillStyle = '#fff';
+            ctx.textAlign = 'center';
+            ctx.fillText('-', minusX + 11, btnY + 11);
+            block.minusBtn = { x: minusX, y: btnY, w: 22, h: 22 };
+
+            // Sayı
+            drawRoundRect(minusX + 25, btnY, 26, 22, 5, '#ffffff', null);
+            ctx.fillStyle = '#1e293b';
+            ctx.fillText(block.count.toString(), minusX + 38, btnY + 11);
+
+            // [+] butonu
+            const plusX = minusX + 54;
+            drawRoundRect(plusX, btnY, 22, 22, 5, '#b45309', '#ffffff', 1);
+            ctx.fillStyle = '#fff';
+            ctx.fillText('+', plusX + 11, btnY + 11);
+            block.plusBtn = { x: plusX, y: btnY, w: 22, h: 22 };
+
+            ctx.textAlign = 'left';
+            ctx.fillText('kez tekrarla', plusX + 28, curY + 19);
+
+            // İç blokları çiz
+            drawBlockList(block.children, startX + 18, curY + headerH + 2, width - 22, isDraggingGhost);
+        }
+        else if (block.type === 'IF_WALL') {
+            const headerH = 38;
+            const ifH = Math.max(32, measureListHeight(block.children));
+            const midH = 26;
+            const elseH = Math.max(32, measureListHeight(block.elseChildren));
+            const totalH = headerH + ifH + midH + elseH + 14;
+
+            // Dış gövdeyi iki parçalı C-blok gibi çiz
+            drawRoundRect(startX, curY, width, totalH, 8, def.color, isHigh ? '#fde047' : def.border, isHigh ? 4 : 2);
+            // İç boşluklar (Eğer ve Değilse yuvaları)
+            drawRoundRect(startX + 16, curY + headerH, width - 20, ifH, 6, '#1e293b', null);
+            drawRoundRect(startX + 16, curY + headerH + ifH + midH, width - 20, elseH, 6, '#1e293b', null);
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 12px sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('🧱 Önümde duvar varsa:', startX + 10, curY + 19);
+            ctx.fillText('Değilse (yol açıksa):', startX + 18, curY + headerH + ifH + 13);
+
+            drawBlockList(block.children, startX + 18, curY + headerH + 2, width - 24, isDraggingGhost);
+            drawBlockList(block.elseChildren, startX + 18, curY + headerH + ifH + midH + 2, width - 24, isDraggingGhost);
+        }
+        else {
+            // Standart tek satırlı blok
+            drawPuzzleBlock(startX, curY, width, 38, def.color, def.border, isHigh);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 13px sans-serif';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            const icon = block.type === 'MOVE' ? '⬆️' : block.type === 'LEFT' ? '↩️' : block.type === 'RIGHT' ? '↪️' : '⭐';
+            ctx.fillText(`${icon}  ${def.label}`, startX + 12, curY + 19);
+        }
+
+        curY += bH + 2;
+
+        if (!isDraggingGhost) {
+            snapZones.push({ list: list, index: i + 1, x: startX, y: curY - 12, w: width, h: 24 });
+        }
+    }
+}
+
+// Ana Çizim Fonksiyonu
+function render() {
+    const W = canvas.width;
+    const H = canvas.height;
+    if (W <= 0 || H <= 0) return; // Ekran boyutu henüz hazır değilse çizimi atla
+    const isPortrait = H > W; // Mobil dikey ekran kontrolü
+
+    State.buttons = [];
+    State.paletteItems = [];
+    snapZones.length = 0;
+
+    // Arka Plan
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, W, H);
+
+    // --- ÜST BAŞLIK ÇUBUĞU (HEADER) ---
+    const headerH = 54;
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(0, 0, W, headerH);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, headerH); ctx.lineTo(W, headerH); ctx.stroke();
+
+    const lvl = LEVELS[State.currentLevelIdx];
+
+    // Logo ve Seviye Bilgisi
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('🤖 RoboKod', 14, headerH / 2);
+
+    // Seviye Seçici Butonlar (< Seviye X/10 >)
+    const lvlCenterX = isPortrait ? W * 0.48 : W * 0.35;
+    drawHeaderBtn(lvlCenterX - 95, 11, 30, 32, '◀', State.currentLevelIdx > 0, () => {
+        if (State.currentLevelIdx > 0) loadLevel(State.currentLevelIdx - 1);
+    });
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`Seviye ${lvl.id}/10: ${lvl.title}`, lvlCenterX, headerH / 2);
+
+    const canGoNext = (State.currentLevelIdx + 1 < State.unlockedLevels);
+    drawHeaderBtn(lvlCenterX + 65, 11, 30, 32, '▶', canGoNext, () => {
+        if (canGoNext) loadLevel(State.currentLevelIdx + 1);
+    });
+
+    // Sağ Üst Yardımcı Butonlar: Ders, İpucu, Ses
+    const rightStart = W - 12;
+    drawHeaderBtn(rightStart - 36, 11, 36, 32, State.muted ? '🔇' : '🔊', true, () => {
+        AudioFX.muted = !AudioFX.muted;
+    });
+    drawHeaderBtn(rightStart - 115, 11, 72, 32, '💡 İpucu', true, () => {
+        State.hintStage = (State.hintStage % 2) + 1;
+        State.feedbackMsg = `İpucu ${State.hintStage}: ${lvl.hints[State.hintStage - 1]}`;
+        State.feedbackType = "info";
+        AudioFX.snap();
+    });
+    if (!isPortrait) {
+        drawHeaderBtn(rightStart - 195, 11, 72, 32, '📖 Ders', true, () => {
+            State.showLessonModal = true;
+        });
+    }
+
+    // --- DİNAMİK PANEL YERLEŞİMİ (MASAÜSTÜ VS MOBİL) ---
+    let paletteRect, workspaceRect, stageRect;
+
+    if (!isPortrait) {
+        // Yatay (Masaüstü / Tablet): Sol Palet (%23), Orta Program (%35), Sağ Sahne (%42)
+        const pad = 10;
+        const bodyY = headerH + pad;
+        const bodyH = H - headerH - pad * 2;
+        const pW = Math.max(195, Math.min(250, W * 0.22));
+        const wW = Math.max(230, Math.min(340, W * 0.33));
+        const sW = W - pW - wW - pad * 4;
+
+        paletteRect   = { x: pad, y: bodyY, w: pW, h: bodyH };
+        workspaceRect = { x: pad * 2 + pW, y: bodyY, w: wW, h: bodyH };
+        stageRect     = { x: pad * 3 + pW + wW, y: bodyY, w: sW, h: bodyH };
+    } else {
+        // Dikey (Mobil): Üstte Sahne (%42), Altta Sol Palet (%44) ve Sağ Program (%56)
+        const pad = 8;
+        const bodyY = headerH + pad;
+        const bodyH = H - headerH - pad * 2;
+        const stageH = bodyH * 0.44;
+        const bottomY = bodyY + stageH + pad;
+        const bottomH = bodyH - stageH - pad;
+        const pW = (W - pad * 3) * 0.44;
+        const wW = (W - pad * 3) * 0.56;
+
+        stageRect     = { x: pad, y: bodyY, w: W - pad * 2, h: stageH };
+        paletteRect   = { x: pad, y: bottomY, w: pW, h: bottomH };
+        workspaceRect = { x: pad * 2 + pW, y: bottomY, w: wW, h: bottomH };
+    }
+
+    // 1. BLOK PALETİ ÇİZİMİ
+    drawPalettePanel(paletteRect, lvl);
+
+    // 2. PROGRAM ALANI ÇİZİMİ
+    drawWorkspacePanel(workspaceRect, lvl);
+
+    // 3. OYUN SAHNESİ VE KONTROLLER ÇİZİMİ
+    drawStagePanel(stageRect, lvl);
+
+    // 4. SÜRÜKLENEN HAYALET BLOK (EN ÜSTTE ÇİZİLİR)
+    if (State.draggingBlock) {
+        ctx.save();
+        ctx.globalAlpha = 0.9;
+        drawBlockList([State.draggingBlock], State.dragPos.x, State.dragPos.y, Math.min(220, workspaceRect.w - 24), true);
+        ctx.restore();
+    }
+
+    // 5. EĞİTİCİ MİNİ DERS MODALI
+    if (State.showLessonModal) {
+        drawLessonModal(W, H, lvl);
+    }
+
+    // 6. BÖLÜM TAMAMLAMA MODALI
+    if (State.showVictoryModal) {
+        drawVictoryModal(W, H, lvl);
+    }
+}
+
+function drawHeaderBtn(x, y, w, h, text, enabled, onClick) {
+    drawRoundRect(x, y, w, h, 8, enabled ? '#334155' : '#1e293b', '#475569', 1);
+    ctx.fillStyle = enabled ? '#f8fafc' : '#64748b';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + w / 2, y + h / 2);
+    if (enabled) {
+        State.buttons.push({ x, y, w, h, onClick });
+    }
+}
+
+// --- PANEL 1: BLOK PALETİ ---
+function drawPalettePanel(rect, lvl) {
+    const isDeleteZone = (State.draggingBlock !== null);
+    drawRoundRect(rect.x, rect.y, rect.w, rect.h, 12, isDeleteZone ? '#451a1a' : '#1e293b', isDeleteZone ? '#ef4444' : '#334155', 2);
+
+    ctx.fillStyle = isDeleteZone ? '#fca5a5' : '#94a3b8';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(isDeleteZone ? '🗑️ Silmek için buraya bırak' : '🧩 BLOK PALETİ', rect.x + 12, rect.y + 20);
+
+    // Palet sınırını sakla (silme işlemi için)
+    State.paletteBounds = rect;
+
+    let curY = rect.y + 42;
+    const itemW = rect.w - 24;
+
+    for (const type of lvl.availableBlocks) {
+        const def = BLOCK_DEFS[type];
+        const itemH = 38;
+        drawPuzzleBlock(rect.x + 12, curY, itemW, itemH, def.color, def.border, false);
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.textAlign = 'left';
+        const icon = type === 'MOVE' ? '⬆️' : type === 'LEFT' ? '↩️' : type === 'RIGHT' ? '↪️' : type === 'COLLECT' ? '⭐' : type === 'REPEAT' ? '🔁' : '🧱';
+        const label = type === 'REPEAT' ? 'N kez tekrarla' : type === 'IF_WALL' ? 'Eğer duvar varsa' : def.label;
+        ctx.fillText(`${icon}  ${label}`, rect.x + 22, curY + itemH / 2);
+
+        State.paletteItems.push({
+            type: type,
+            x: rect.x + 12,
+            y: curY,
+            w: itemW,
+            h: itemH
+        });
+
+        curY += itemH + 10;
+    }
+}
+
+// --- PANEL 2: PROGRAM ALANI ---
+function drawWorkspacePanel(rect, lvl) {
+    drawRoundRect(rect.x, rect.y, rect.w, rect.h, 12, '#1e293b', '#334155', 2);
+
+    // Başlık ve Blok Sayacı
+    const used = countTotalBlocks(State.program);
+    const isOverLimit = used > lvl.maxBlocks;
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('💻 PROGRAM ALANI', rect.x + 12, rect.y + 20);
+
+    // Blok limiti rozeti
+    const badgeW = 92;
+    drawRoundRect(rect.x + rect.w - badgeW - 10, rect.y + 8, badgeW, 24, 12, isOverLimit ? '#7f1d1d' : '#0f172a', isOverLimit ? '#ef4444' : '#334155', 1);
+    ctx.fillStyle = isOverLimit ? '#fca5a5' : '#38bdf8';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`Blok: ${used} / ${lvl.maxBlocks}`, rect.x + rect.w - badgeW / 2 - 10, rect.y + 20);
+
+    // Başlangıç Şapka Bloğu ("Program Başladığında")
+    const startX = rect.x + 12;
+    const startY = rect.y + 42;
+    const blockW = rect.w - 24;
+
+    drawRoundRect(startX, startY, blockW, 34, 8, '#eab308', '#a16207', 2);
+    ctx.fillStyle = '#1e293b';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('🚩 Program Başladığında', startX + 12, startY + 17);
+
+    // Kullanıcının dizdiği bloklar
+    drawBlockList(State.program, startX, startY + 36, blockW, false);
+
+    // Sürükleme sırasındaki yapışma (snap) göstergesi
+    if (State.draggingBlock && State.snapTarget) {
+        const st = State.snapTarget;
+        ctx.fillStyle = '#fde047';
+        ctx.fillRect(st.x, st.y + 8, st.w, 5);
+    }
+
+    // Boş alan yönlendirme metni
+    if (State.program.length === 0 && !State.draggingBlock) {
+        ctx.fillStyle = '#64748b';
+        ctx.font = 'italic 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Blokları buraya sürükleyip', rect.x + rect.w / 2, startY + 75);
+        ctx.fillText('sarı bloğun altına yapıştır!', rect.x + rect.w / 2, startY + 93);
+    }
+}
+
+// --- PANEL 3: OYUN HARİTASI VE KONTROL BUTONLARI ---
+function drawStagePanel(rect, lvl) {
+    drawRoundRect(rect.x, rect.y, rect.w, rect.h, 12, '#1e293b', '#334155', 2);
+
+    // Alt kısımda Kontrol Butonları ve Geri Bildirim Kutusu için yer ayır
+    const controlsH = 92;
+    const mapAreaH = rect.h - controlsH - 12;
+    const mapAreaW = rect.w - 20;
+
+    // Izgara (Grid) Boyutlandırma
+    const rows = State.grid.length;
+    const cols = State.grid[0].length;
+    const cellSize = Math.max(16, Math.floor(Math.min(mapAreaW / cols, mapAreaH / rows)));
+    const gridW = cellSize * cols;
+    const gridH = cellSize * rows;
+    const gridX = rect.x + (rect.w - gridW) / 2;
+    const gridY = rect.y + 8 + (mapAreaH - gridH) / 2;
+
+    // Harita Hücrelerini Çiz
+    for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+            const cx = gridX + c * cellSize;
+            const cy = gridY + r * cellSize;
+            const cell = State.grid[r][c];
+
+            // Zemin rengi (dama tahtası efekti)
+            const isEven = (r + c) % 2 === 0;
+            ctx.fillStyle = isEven ? '#cbd5e1' : '#94a3b8';
+            ctx.fillRect(cx, cy, cellSize, cellSize);
+            ctx.strokeStyle = '#64748b';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(cx, cy, cellSize, cellSize);
+
+            if (cell === 1) {
+                // Duvar / Kaya
+                drawRoundRect(cx + 2, cy + 2, cellSize - 4, cellSize - 4, 6, '#475569', '#334155', 2);
+                // Tuğla deseni
+                ctx.fillStyle = '#64748b';
+                ctx.fillRect(cx + 6, cy + 6, cellSize * 0.35, cellSize * 0.25);
+                ctx.fillRect(cx + cellSize * 0.5, cy + cellSize * 0.5, cellSize * 0.35, cellSize * 0.25);
+            } else if (cell === 2) {
+                // Su (Animasyonlu dalgalar)
+                ctx.fillStyle = '#0284c7';
+                ctx.fillRect(cx + 1, cy + 1, cellSize - 2, cellSize - 2);
+                ctx.strokeStyle = '#7dd3fc';
+                ctx.lineWidth = 2;
+                const wave = Math.sin(State.animTime * 4 + c) * 3;
+                ctx.beginPath();
+                ctx.moveTo(cx + 6, cy + cellSize * 0.4 + wave);
+                ctx.quadraticCurveTo(cx + cellSize / 2, cy + cellSize * 0.3 - wave, cx + cellSize - 6, cy + cellSize * 0.4 + wave);
+                ctx.stroke();
+            } else if (cell === 3) {
+                // Toplanabilir Yıldız
+                const pulse = 1 + Math.sin(State.animTime * 5) * 0.1;
+                drawStar(cx + cellSize / 2, cy + cellSize / 2, 5, cellSize * 0.32 * pulse, cellSize * 0.15 * pulse, '#facc15', '#ca8a04');
+            }
+        }
+    }
+
+    // Hedef (Bitiş Bayrağı)
+    const gx = gridX + lvl.goal.x * cellSize + cellSize / 2;
+    const gy = gridY + lvl.goal.y * cellSize + cellSize / 2;
+    drawGoalFlag(gx, gy, cellSize);
+
+    // Sevimli Robot Karakteri Çizimi
+    const rx = gridX + (State.robot.renderX + State.robot.bumpX) * cellSize + cellSize / 2;
+    const ry = gridY + (State.robot.renderY + State.robot.bumpY) * cellSize + cellSize / 2;
+    drawRobot(rx, ry, cellSize * 0.76 * State.robot.scale, State.robot.renderAngle);
+
+    // --- ALT KONTROL PANELİ ---
+    const ctrlY = rect.y + rect.h - controlsH;
+
+    // Geri Bildirim Mesaj Kutusu
+    const fbBg = State.feedbackType === 'error' ? '#7f1d1d' : State.feedbackType === 'success' ? '#064e3b' : '#0f172a';
+    const fbBorder = State.feedbackType === 'error' ? '#ef4444' : State.feedbackType === 'success' ? '#10b981' : '#334155';
+    drawRoundRect(rect.x + 10, ctrlY, rect.w - 20, 34, 8, fbBg, fbBorder, 1);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(State.feedbackMsg, rect.x + rect.w / 2, ctrlY + 17, rect.w - 32);
+
+    // Aksiyon Butonları: Çalıştır, Adım Adım, Sıfırla, Hız
+    const btnY = ctrlY + 42;
+    const btnH = 40;
+    const gap = 8;
+    const totalBtnW = rect.w - 20;
+    const runW = totalBtnW * 0.36;
+    const stepW = totalBtnW * 0.24;
+    const resetW = totalBtnW * 0.22;
+    const speedW = totalBtnW - runW - stepW - resetW - gap * 3;
+
+    let bx = rect.x + 10;
+
+    // 1. ÇALIŞTIR / DURAKLAT BUTONU
+    const isRunning = (State.execState === 'RUNNING');
+    drawActionBtn(bx, btnY, runW, btnH, isRunning ? '⏸ Duraklat' : '▶️ Çalıştır', isRunning ? '#d97706' : '#16a34a', () => {
+        if (isRunning) {
+            State.execState = 'PAUSED';
+        } else {
+            // Blok limiti uyarısı
+            if (countTotalBlocks(State.program) > lvl.maxBlocks) {
+                triggerError(`Çok fazla blok kullandın! Bu seviyede en fazla ${lvl.maxBlocks} blok kullanabilirsin.`);
+                return;
+            }
+            startExecution(false);
+        }
+    });
+    bx += runW + gap;
+
+    // 2. ADIM ADIM BUTONU
+    drawActionBtn(bx, btnY, stepW, btnH, '⏭️ Adım', '#2563eb', () => {
+        if (countTotalBlocks(State.program) > lvl.maxBlocks) {
+            triggerError(`En fazla ${lvl.maxBlocks} blok kullanabilirsin!`);
+            return;
+        }
+        startExecution(true);
+    });
+    bx += stepW + gap;
+
+    // 3. SIFIRLA BUTONU
+    drawActionBtn(bx, btnY, resetW, btnH, '🔄 Sıfırla', '#475569', () => {
+        resetSimulation();
+        State.feedbackMsg = "Robot başlangıç noktasına döndü.";
+        State.feedbackType = "info";
+    });
+    bx += resetW + gap;
+
+    // 4. HIZ BUTONU
+    drawActionBtn(bx, btnY, speedW, btnH, `⚡${State.speedMultiplier}x`, '#7c3aed', () => {
+        State.speedMultiplier = State.speedMultiplier === 1 ? 2 : State.speedMultiplier === 2 ? 3 : 1;
+    });
+}
+
+function drawActionBtn(x, y, w, h, label, bgColor, onClick) {
+    drawRoundRect(x, y, w, h, 8, bgColor, '#ffffff33', 1);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w / 2, y + h / 2);
+    State.buttons.push({ x, y, w, h, onClick });
+}
+
+// Yıldız Çizici
+function drawStar(cx, cy, spikes, outerR, innerR, fill, stroke) {
+    let rot = Math.PI / 2 * 3;
+    let x = cx;
+    let y = cy;
+    const step = Math.PI / spikes;
+
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - outerR);
+    for (let i = 0; i < spikes; i++) {
+        x = cx + Math.cos(rot) * outerR;
+        y = cy + Math.sin(rot) * outerR;
+        ctx.lineTo(x, y);
+        rot += step;
+
+        x = cx + Math.cos(rot) * innerR;
+        y = cy + Math.sin(rot) * innerR;
+        ctx.lineTo(x, y);
+        rot += step;
+    }
+    ctx.lineTo(cx, cy - outerR);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
+}
+
+// Bitiş Bayrağı Çizici
+function drawGoalFlag(cx, cy, size) {
+    const s = Math.max(4, size * 0.35);
+    // Platform halkası
+    ctx.beginPath();
+    ctx.arc(cx, cy, s * 0.9, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.25)';
+    ctx.fill();
+
+    // Bayrak direği
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx - s * 0.3, cy + s * 0.7);
+    ctx.lineTo(cx - s * 0.3, cy - s * 0.7);
+    ctx.stroke();
+
+    // Dalgalanan kırmızı bayrak
+    const wave = Math.sin(State.animTime * 6) * 2;
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.moveTo(cx - s * 0.3, cy - s * 0.7);
+    ctx.lineTo(cx + s * 0.6, cy - s * 0.4 + wave);
+    ctx.lineTo(cx - s * 0.3, cy - s * 0.1);
+    ctx.closePath();
+    ctx.fill();
+}
+
+// Sevimli Robot Çizici (Yön göstergeli)
+function drawRobot(cx, cy, size, angle) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+
+    const r = Math.max(4, size / 2);
+
+    // Tekerlekler / Paletler
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-r * 0.7, -r * 1.05, r * 1.4, r * 0.25);
+    ctx.fillRect(-r * 0.7, r * 0.8, r * 1.4, r * 0.25);
+
+    // Ana Gövde
+    drawRoundRect(-r * 0.8, -r * 0.8, r * 1.6, r * 1.6, 8, '#38bdf8', '#0284c7', 2);
+
+    // Ön Yön Vizörü (Sağa bakar şekilde tasarlandı, rotate ile döner)
+    drawRoundRect(r * 0.1, -r * 0.55, r * 0.55, r * 1.1, 4, '#0f172a', null);
+
+    // Parlayan Gözler
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(r * 0.4, -r * 0.25, r * 0.14, 0, Math.PI * 2);
+    ctx.arc(r * 0.4, r * 0.25, r * 0.14, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Anten
+    ctx.fillStyle = '#f43f5e';
+    ctx.beginPath();
+    ctx.arc(-r * 0.2, 0, r * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+}
+
+// --- EĞİTİCİ MİNİ DERS MODALI ---
+function drawLessonModal(W, H, lvl) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+    ctx.fillRect(0, 0, W, H);
+
+    const mw = Math.min(460, W - 32);
+    const mh = 320;
+    const mx = (W - mw) / 2;
+    const my = (H - mh) / 2;
+
+    drawRoundRect(mx, my, mw, mh, 16, '#1e293b', '#38bdf8', 3);
+
+    // Üst Rozet
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`SEVİYE ${lvl.id} • ${lvl.concept.toUpperCase()}`, mx + mw / 2, my + 28);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText(lvl.title, mx + mw / 2, my + 55);
+
+    // Animasyonlu Örnek Kutusu
+    const animBoxW = mw - 48;
+    const animBoxH = 85;
+    const animBoxX = mx + 24;
+    const animBoxY = my + 75;
+    drawRoundRect(animBoxX, animBoxY, animBoxW, animBoxH, 10, '#0f172a', '#334155', 1);
+
+    // Ders konusuna göre mini canlı animasyon
+    const t = (State.animTime % 3) / 3; // 0..1 döngüsü
+    const demoY = animBoxY + animBoxH / 2;
+    drawRobot(animBoxX + 45 + t * (animBoxW - 90), demoY, 34, 0);
+
+    // Küçük blok ikonları
+    ctx.fillStyle = '#3b82f6';
+    drawRoundRect(animBoxX + 15, animBoxY + 8, 70, 20, 4, '#3b82f6', null);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText(lvl.lessonAnim === 'loop' ? '🔁 3x İleri' : lvl.lessonAnim === 'condition' ? '🧱 Duvar?' : '⬆️ İleri git', animBoxX + 50, animBoxY + 18);
+
+    // Ders Açıklama Metni (Kelime kaydırmalı)
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '14px sans-serif';
+    wrapText(ctx, lvl.lesson, mx + mw / 2, my + 185, mw - 48, 20);
+
+    // "Anladım, Başla!" Butonu
+    const btnW = 180;
+    const btnH = 44;
+    const btnX = mx + (mw - btnW) / 2;
+    const btnY = my + mh - 60;
+    drawActionBtn(btnX, btnY, btnW, btnH, '🚀 Haydi Başlayalım!', '#16a34a', () => {
+        State.showLessonModal = false;
+        AudioFX.snap();
+    });
+}
+
+// --- BÖLÜM TAMAMLAMA (ZAFER) MODALI ---
+function drawVictoryModal(W, H, lvl) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(0, 0, W, H);
+
+    const mw = Math.min(420, W - 32);
+    const mh = 310;
+    const mx = (W - mw) / 2;
+    const my = (H - mh) / 2;
+
+    drawRoundRect(mx, my, mw, mh, 16, '#1e293b', '#facc15', 3);
+
+    ctx.fillStyle = '#facc15';
+    ctx.font = 'bold 22px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('🎉 Tebrikler, Başardın!', mx + mw / 2, my + 38);
+
+    // Kazanılan Yıldızlar (1-3)
+    for (let i = 0; i < 3; i++) {
+        const earned = i < State.victoryStars;
+        const sx = mx + mw / 2 + (i - 1) * 65;
+        const sy = my + 95;
+        drawStar(sx, sy, 5, 26, 12, earned ? '#facc15' : '#334155', earned ? '#ca8a04' : '#475569');
+    }
+
+    // Yıldız Kriterleri Özeti
+    const used = countTotalBlocks(State.program);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '13px sans-serif';
+    ctx.fillText(`⭐ Hedefe ulaşıldı!`, mx + mw / 2, my + 145);
+    ctx.fillText(State.starsRemaining === 0 ? `⭐ Tüm yıldızlar toplandı!` : `☆ Haritadaki yıldızları toplayarak 2. yıldızı al!`, mx + mw / 2, my + 168);
+    ctx.fillText(used <= lvl.idealBlocks ? `⭐ Harika! En az blokla (${used} blok) çözdün!` : `☆ ${lvl.idealBlocks} veya daha az blokla çözerek 3. yıldızı al!`, mx + mw / 2, my + 191);
+
+    // Butonlar: Tekrar Oyna & Sonraki Seviye
+    const btnW = (mw - 50) / 2;
+    const btnY = my + mh - 60;
+
+    drawActionBtn(mx + 20, btnY, btnW, 42, '🔄 Tekrar Dene', '#475569', () => {
+        State.showVictoryModal = false;
+        resetSimulation();
+    });
+
+    const hasNext = State.currentLevelIdx + 1 < LEVELS.length;
+    drawActionBtn(mx + 30 + btnW, btnY, btnW, 42, hasNext ? 'Sonraki Seviye ➡️' : '🏆 Oyun Bitti!', '#16a34a', () => {
+        State.showVictoryModal = false;
+        if (hasNext) {
+            loadLevel(State.currentLevelIdx + 1);
+        } else {
+            loadLevel(0);
+        }
+    });
+}
+
+function wrapText(context, text, x, y, maxWidth, lineHeight) {
+    const words = text.split(' ');
+    let line = '';
+    for (let n = 0; n < words.length; n++) {
+        const testLine = line + words[n] + ' ';
+        const metrics = context.measureText(testLine);
+        if (metrics.width > maxWidth && n > 0) {
+            context.fillText(line, x, y);
+            line = words[n] + ' ';
+            y += lineHeight;
+        } else {
+            line = testLine;
+        }
+    }
+    context.fillText(line, x, y);
+}
+
+// ============================================================================
+// 6. GİRDİ YÖNETİMİ (FARE & DOKUNMATİK - POINTER EVENTS) VE OYUN DÖNGÜSÜ
+// ============================================================================
+
+function getPointerPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top
+    };
+}
+
+function isInside(pos, box) {
+    return box && pos.x >= box.x && pos.x <= box.x + box.w && pos.y >= box.y && pos.y <= box.y + box.h;
+}
+
+// Program ağacından belirli bir bloğu bul ve sök (sürükleme için)
+function extractBlockFromList(list, pos) {
+    for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+
+        // Önce iç çocuklara bak (en içteki blok önceliklidir)
+        if (b.children) {
+            const foundInChild = extractBlockFromList(b.children, pos);
+            if (foundInChild) return foundInChild;
+        }
+        if (b.elseChildren) {
+            const foundInElse = extractBlockFromList(b.elseChildren, pos);
+            if (foundInElse) return foundInElse;
+        }
+
+        // Döngü sayısı +/- buton kontrolü
+        if (b.minusBtn && isInside(pos, b.minusBtn)) {
+            b.count = Math.max(2, b.count - 1);
+            AudioFX.snap();
+            return 'BUTTON_HANDLED';
+        }
+        if (b.plusBtn && isInside(pos, b.plusBtn)) {
+            b.count = Math.min(15, b.count + 1);
+            AudioFX.snap();
+            return 'BUTTON_HANDLED';
+        }
+
+        // Bloğun kendisine tıklandıysa listeden çıkar
+        if (isInside(pos, b.bounds)) {
+            list.splice(i, 1);
+            return b;
+        }
+    }
+    return null;
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+    AudioFX.init();
+    const pos = getPointerPos(e);
+
+    // 1. Önce UI Butonlarını kontrol et (Modal açıksa sadece modal butonları aktiftir)
+    for (let i = State.buttons.length - 1; i >= 0; i--) {
+        const btn = State.buttons[i];
+        if (isInside(pos, btn)) {
+            btn.onClick();
+            return;
+        }
+    }
+
+    if (State.showLessonModal || State.showVictoryModal) return;
+
+    // Çalışırken kod düzenlenirse simülasyonu sıfırla
+    if (State.execState === 'RUNNING' || State.execState === 'PAUSED') {
+        resetSimulation();
+    }
+
+    // 2. Paletten yeni blok sürükleme
+    for (const item of State.paletteItems) {
+        if (isInside(pos, item)) {
+            State.draggingBlock = createBlock(item.type);
+            State.dragOffset = { x: pos.x - item.x, y: pos.y - item.y };
+            State.dragPos = { x: item.x, y: item.y };
+            AudioFX.snap();
+            return;
+        }
+    }
+
+    // 3. Program alanındaki mevcut bir bloğu tutma veya +/- butonuna basma
+    const extracted = extractBlockFromList(State.program, pos);
+    if (extracted && extracted !== 'BUTTON_HANDLED') {
+        State.draggingBlock = extracted;
+        State.dragOffset = { x: pos.x - extracted.bounds.x, y: pos.y - extracted.bounds.y };
+        State.dragPos = { x: extracted.bounds.x, y: extracted.bounds.y };
+    }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+    if (!State.draggingBlock) return;
+    const pos = getPointerPos(e);
+    State.dragPos = {
+        x: pos.x - State.dragOffset.x,
+        y: pos.y - State.dragOffset.y
+    };
+
+    // En yakın yapışma (snap) noktasını bul
+    let bestZone = null;
+    let minDist = 45; // Yapışma mesafesi eşiği
+
+    for (const zone of snapZones) {
+        const dx = Math.abs(State.dragPos.x - zone.x);
+        const dy = Math.abs(State.dragPos.y - zone.y);
+        if (dx < 80 && dy < minDist) {
+            minDist = dy;
+            bestZone = zone;
+        }
+    }
+    State.snapTarget = bestZone;
+});
+
+canvas.addEventListener('pointerup', (e) => {
+    if (!State.draggingBlock) return;
+    const pos = getPointerPos(e);
+
+    // Palet üzerine bırakıldıysa sil
+    if (State.paletteBounds && isInside(pos, State.paletteBounds)) {
+        AudioFX.delete();
+    }
+    // Geçerli bir snap hedefi varsa oraya ekle
+    else if (State.snapTarget) {
+        State.snapTarget.list.splice(State.snapTarget.index, 0, State.draggingBlock);
+        AudioFX.snap();
+    }
+    // Program alanının herhangi bir yerine bırakıldıysa en sona ekle
+    else {
+        State.program.push(State.draggingBlock);
+        AudioFX.snap();
+    }
+
+    State.draggingBlock = null;
+    State.snapTarget = null;
+});
+
+// Pencere Boyutlandırma (Responsive Canvas)
+function resizeCanvas() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resizeCanvas);
+
+// Ana Oyun Döngüsü (60 FPS)
+let lastTime = 0;
+function gameLoop(timestamp) {
+    const dt = (timestamp - lastTime) / 1000 || 0.016;
+    lastTime = timestamp;
+    State.animTime += dt;
+
+    // Robot yumuşak hareket ve dönüş animasyonu (Lerp)
+    const lerpSpeed = 10 * dt * State.speedMultiplier;
+    State.robot.renderX += (State.robot.x - State.robot.renderX) * Math.min(1, lerpSpeed);
+    State.robot.renderY += (State.robot.y - State.robot.renderY) * Math.min(1, lerpSpeed);
+
+    // En kısa açıdan dönüş interpolasyonu
+    const targetAngle = State.robot.dir * (Math.PI / 2);
+    let diff = targetAngle - State.robot.renderAngle;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    State.robot.renderAngle += diff * Math.min(1, lerpSpeed);
+
+    // Çarpma ve büyüme efektlerini sönümle
+    State.robot.bumpX *= 0.85;
+    State.robot.bumpY *= 0.85;
+    State.robot.scale += (1 - State.robot.scale) * 0.15;
+
+    // Otomatik Çalıştırma Zamanlayıcısı
+    if (State.execState === 'RUNNING') {
+        State.stepTimer += dt * State.speedMultiplier;
+        if (State.stepTimer >= 0.55) {
+            State.stepTimer = 0;
+            executeNextInstruction();
+        }
+    }
+
+    render();
+    requestAnimationFrame(gameLoop);
+}
+
+// Başlangıç
+window.onload = function () {
+    resizeCanvas();
+    loadLevel(0);
+    requestAnimationFrame(gameLoop);
+};
+</script>
+</body>
+</html>
